@@ -75,18 +75,22 @@ export function sanitizeItems(raw: unknown): TabItem[] {
 }
 
 /**
- * How to bring the shown tabs from `current` order into `desired` order with as little reopening as possible:
- * tabs that are already in place at the start are kept, everything after the first difference is reopened.
+ * How to bring the shown tabs into `desired` order with as little reopening as possible. `current` holds the type
+ * of each tab in the side bar, so a type can appear more than once (two notes, two local graphs). Tabs are moved
+ * one by one, never by type, so none of them is lost; tabs of the same type are kept together in their order.
+ * The side bar counts as in order when the first tab of each type comes in the list's order, so tabs of one type
+ * that the user spread out by hand are left alone. Returns the positions in `current` of the tabs to close and
+ * reopen, in the order to reopen them: every tab from the first one out of place onwards.
  */
-export function reorderPlan(current: string[], desired: string[]): { detach: string[]; open: string[] } {
-  const cur = current.filter((t) => desired.includes(t));
+export function reorderPlan(current: string[], desired: string[]): number[] {
+  const mine = current.map((_, i) => i).filter((i) => desired.includes(current[i]));
+  const firsts = [...new Set(mine.map((i) => current[i]))];
+  const want = desired.filter((t) => firsts.includes(t));
+  if (firsts.every((t, k) => t === want[k])) return [];
+  const target = want.flatMap((t) => mine.filter((i) => current[i] === t));
   let k = 0;
-  while (k < cur.length && k < desired.length && cur[k] === desired[k]) k++;
-  const keep = new Set(cur.slice(0, k));
-  return {
-    detach: current.filter((t) => desired.includes(t) && !keep.has(t)),
-    open: desired.filter((t) => !keep.has(t)),
-  };
+  while (k < target.length && target[k] === mine[k]) k++;
+  return target.slice(k);
 }
 
 /** Put the list in the order the tabs have in the side bar; tabs that are not there keep their place. */

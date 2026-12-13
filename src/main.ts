@@ -1,4 +1,4 @@
-import { Plugin, WorkspaceLeaf, getLanguage } from "obsidian";
+import { Plugin, ViewState, WorkspaceLeaf, getLanguage } from "obsidian";
 import { LangCode, MessageKey, detectLanguage, isLangCode, tr } from "./i18n";
 import { SidebarSettingTab } from "./settingsTab";
 import { SeenTab, TabItem, discover, followUser, plan, reorderPlan, sanitizeItems, syncOrder } from "./tabs";
@@ -119,27 +119,46 @@ export default class SidebarTabPickerPlugin extends Plugin {
   }
 
   private async applyOnce(): Promise<void> {
-    const leaves = this.rightLeaves();
-    const { close } = plan(this.items, leaves.map((l) => l.getViewState().type));
-    for (const leaf of leaves) if (close.includes(leaf.getViewState().type)) leaf.detach();
+    const typeOf = (l: WorkspaceLeaf) => l.getViewState().type;
 
+    // Close the hidden tabs.
+    const hidden = new Set(this.items.filter((i) => !i.visible).map((i) => i.type));
+    for (const leaf of this.rightLeaves()) if (hidden.has(typeOf(leaf))) leaf.detach();
+
+    // Open the shown tabs that are missing, at the end. One whose view cannot be opened (its plugin is turned
+    // off) is left out, so it does not make the tabs after it reopen every time.
+    const here = new Set(this.rightLeaves().map(typeOf));
+    for (const i of this.items) if (i.visible && !here.has(i.type)) await this.openLeaf({ type: i.type });
+
+    // Put the shown tabs in the list's order. Each tab is reopened with its own state, so a note or a
+    // second tab of the same type stays as it was.
     const managed = new Set(this.items.map((i) => i.type));
-    const shown = this.rightLeaves().filter((l) => managed.has(l.getViewState().type));
+    const shown = this.rightLeaves().filter((l) => managed.has(typeOf(l)));
     const desired = this.items.filter((i) => i.visible).map((i) => i.type);
-    const { detach, open } = reorderPlan(shown.map((l) => l.getViewState().type), desired);
-    for (const leaf of shown) if (detach.includes(leaf.getViewState().type)) leaf.detach();
-    for (const type of open) {
-      const leaf = this.app.workspace.getRightLeaf(false);
-      if (!leaf) break;
-      try {
-        await leaf.setViewState({ type, active: false });
-      } catch {
-        // The view no longer exists (its plugin was removed or turned off).
-      }
-      if (leaf.getViewState().type !== type) leaf.detach();
-    }
+    const moving = reorderPlan(shown.map(typeOf), desired).map((k) => shown[k]);
+    const saved = moving.map((l) => {
+      const vs = l.getViewState();
+      return { view: { type: vs.type, state: vs.state, pinned: vs.pinned }, eState: l.getEphemeralState() as unknown };
+    });
+    for (const leaf of moving) leaf.detach();
+    for (const s of saved) await this.openLeaf(s.view, s.eState);
+
     this.present = new Set(this.seen().map((s) => s.type));
     await this.save();
+  }
+
+  /** Open a tab at the end of the side bar. Returns false if the view could not be opened. */
+  private async openLeaf(view: ViewState, eState?: unknown): Promise<boolean> {
+    const leaf = this.app.workspace.getRightLeaf(false);
+    if (!leaf) return false;
+    try {
+      await leaf.setViewState({ ...view, active: false }, eState);
+    } catch {
+      // The view no longer exists (its plugin was removed or turned off).
+    }
+    if (leaf.getViewState().type === view.type) return true;
+    leaf.detach();
+    return false;
   }
 
   async setVisible(type: string, visible: boolean): Promise<void> {

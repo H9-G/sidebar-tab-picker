@@ -1,6 +1,7 @@
 import assert from "node:assert/strict";
 import { discover, followUser, move, plan, reorderPlan, sanitizeItems, syncOrder } from "../src/tabs";
 import { allDicts, detectLanguage, tr } from "../src/i18n";
+import { FakeWorkspace, item, makePlugin } from "./fake-workspace";
 
 let passed = 0;
 let failed = 0;
@@ -49,10 +50,68 @@ test("saved data is cleaned", () => {
   assert.equal(tr("ja", "showAll"), "すべて表示");
 });
 test("reordering reopens only the tabs from the first one out of place", () => {
-  assert.deepEqual(reorderPlan(["a", "b", "c", "d"], ["a", "b", "d", "c"]), { detach: ["c", "d"], open: ["d", "c"] });
-  assert.deepEqual(reorderPlan(["a", "b"], ["a", "b"]), { detach: [], open: [] });
-  assert.deepEqual(reorderPlan(["b", "a"], ["a", "b"]), { detach: ["b", "a"], open: ["a", "b"] });
-  assert.deepEqual(reorderPlan(["a"], ["a", "b"]), { detach: [], open: ["b"] }, "a newly shown tab is added at the end");
+  assert.deepEqual(reorderPlan(["a", "b", "c", "d"], ["a", "b", "d", "c"]), [3, 2]);
+  assert.deepEqual(reorderPlan(["a", "b"], ["a", "b"]), []);
+  assert.deepEqual(reorderPlan(["b", "a"], ["a", "b"]), [1, 0]);
+  assert.deepEqual(reorderPlan(["a"], ["a", "b"]), [], "a missing tab does not move the others");
+  assert.deepEqual(reorderPlan(["a", "c", "b"], ["a", "b", "c"]), [2, 1]);
+});
+test("tabs of the same type are moved one by one and kept together", () => {
+  // backlink, note 1, outline, note 2 -> outline first: every tab is kept, the notes stay in their order.
+  assert.deepEqual(reorderPlan(["backlink", "markdown", "outline", "markdown"], ["outline", "backlink", "markdown"]), [2, 0, 1, 3]);
+  // Two notes spread out by hand are left alone while the first of each type is in order.
+  assert.deepEqual(reorderPlan(["markdown", "outline", "markdown"], ["markdown", "outline"]), []);
+  // Tabs that are not in the list are not touched.
+  assert.deepEqual(reorderPlan(["x", "b", "a"], ["a", "b"]), [2, 1]);
+});
+test("[side bar] reordering keeps two notes and two tabs of the same type", async () => {
+  const ws = new FakeWorkspace(
+    [{ type: "backlink" }, { type: "markdown", state: { file: "n1.md" } }, { type: "outline" }, { type: "markdown", state: { file: "n2.md" } }],
+    ["backlink", "markdown", "outline"]
+  );
+  const p = makePlugin(ws, [item("backlink"), item("markdown"), item("outline")]);
+  await p.reorder([item("outline"), item("backlink"), item("markdown")]);
+  assert.deepEqual(ws.bar(), ["outline", "backlink", "markdown:n1.md", "markdown:n2.md"]);
+
+  const g = new FakeWorkspace([{ type: "localgraph", state: { file: "a.md" } }, { type: "localgraph", state: { file: "b.md" } }, { type: "tag" }], ["localgraph", "tag"]);
+  g.leaves[1].eState = { scroll: 40 };
+  const q = makePlugin(g, [item("localgraph"), item("tag")]);
+  await q.reorder([item("tag"), item("localgraph")]);
+  assert.deepEqual(g.bar(), ["tag", "localgraph:a.md", "localgraph:b.md"]);
+  assert.deepEqual(g.leaves[2].eState, { scroll: 40 }, "scroll position and such are kept");
+});
+test("[side bar] a single note in the side bar keeps its file when moved", async () => {
+  const ws = new FakeWorkspace([{ type: "markdown", state: { file: "n1.md" } }, { type: "outline" }], ["markdown", "outline"]);
+  const p = makePlugin(ws, [item("markdown"), item("outline")]);
+  await p.reorder([item("outline"), item("markdown")]);
+  assert.deepEqual(ws.bar(), ["outline", "markdown:n1.md"]);
+});
+test("[side bar] a shown tab whose plugin is off does not make the tabs after it reopen", async () => {
+  const ws = new FakeWorkspace([{ type: "a" }, { type: "b" }, { type: "c" }], ["a", "b", "c"]);
+  const p = makePlugin(ws, [item("a"), item("x"), item("b"), item("c")]);
+  for (let n = 0; n < 3; n++) {
+    ws.reset();
+    await p.apply();
+    assert.deepEqual(ws.bar(), ["a", "b", "c"]);
+    assert.deepEqual(ws.closed.filter((t) => t !== "empty"), [], "no tab is closed");
+  }
+  // When its plugin is back, the tab opens in its place.
+  ws.registered.add("x");
+  await p.apply();
+  assert.deepEqual(ws.bar(), ["a", "x", "b", "c"]);
+});
+test("[side bar] hiding, showing and moving still work", async () => {
+  const ws = new FakeWorkspace([{ type: "a" }, { type: "b" }, { type: "b" }, { type: "c" }], ["a", "b", "c", "d"]);
+  const p = makePlugin(ws, [item("a"), item("b"), item("c"), item("d", false)]);
+  await p.setVisible("b", false);
+  assert.deepEqual(ws.bar(), ["a", "c"], "hiding a type closes all its tabs");
+  await p.setVisible("d", true);
+  assert.deepEqual(ws.bar(), ["a", "c", "d"]);
+  await p.reorder([item("d"), item("a"), item("b", false), item("c")]);
+  assert.deepEqual(ws.bar(), ["d", "a", "c"]);
+  ws.reset();
+  await p.apply();
+  assert.deepEqual([ws.closed, ws.opened], [[], []], "nothing changes when the side bar already matches");
 });
 test("moving tabs by hand in the side bar reorders the list; hidden tabs keep their place", () => {
   const out = syncOrder(items, ["tag", "backlink"]);
